@@ -15,8 +15,9 @@ python app.py
 
 Open `http://<raspberry-pi-ip>:5002` from another device, or
 `http://127.0.0.1:5002` on the Pi itself. Set the serial device before
-connecting. The default bed is 700 x 1000 mm; change `BED_WIDTH_MM` and
-`BED_HEIGHT_MM` in `app.py` for another machine.
+connecting. Select either A0 (841 x 1189 mm) or A4 (210 x 297 mm) in the
+Paper panel before drawing. The selected paper size is applied to the preview
+coordinates and server-side movement bounds.
 
 The Connection panel lists attached USB serial devices. Click **Refresh**
 after plugging in the plotter, then select it before connecting.

@@ -14,8 +14,11 @@ from main import AutoPen  # noqa: E402
 
 app = Flask(__name__)
 
-BED_WIDTH_MM = 700.0
-BED_HEIGHT_MM = 1000.0
+PAPER_SIZES = {
+    "A0": {"width": 841.0, "height": 1189.0},
+    "A4": {"width": 210.0, "height": 297.0},
+}
+DEFAULT_PAPER_SIZE = "A0"
 PEN_DOWN_HEIGHT = 9.0
 DEFAULT_PEN_UP_SPEED = 2000.0
 DEFAULT_PEN_DOWN_SPEED = 1000.0
@@ -55,7 +58,14 @@ def error(message, status=400):
 
 @app.get("/")
 def index():
-    return render_template("index.html", bed_width=BED_WIDTH_MM, bed_height=BED_HEIGHT_MM)
+    default_paper = PAPER_SIZES[DEFAULT_PAPER_SIZE]
+    return render_template(
+        "index.html",
+        bed_width=default_paper["width"],
+        bed_height=default_paper["height"],
+        paper_sizes=PAPER_SIZES,
+        default_paper_size=DEFAULT_PAPER_SIZE,
+    )
 
 
 @app.get("/api/status")
@@ -128,9 +138,14 @@ def draw():
         return error("Not connected")
 
     data = request.get_json(silent=True) or {}
+    paper_size = data.get("paper_size", DEFAULT_PAPER_SIZE)
+    if not isinstance(paper_size, str) or paper_size not in PAPER_SIZES:
+        return error("paper_size must be A0 or A4")
+
+    paper = PAPER_SIZES[paper_size]
     try:
-        x = clamp(data["x"], 0, BED_WIDTH_MM)
-        y = clamp(data["y"], 0, BED_HEIGHT_MM)
+        x = clamp(data["x"], 0, paper["width"])
+        y = clamp(data["y"], 0, paper["height"])
         pen_down = bool(data.get("pen_down", True))
         speed = clamp(
             data.get(
@@ -140,7 +155,9 @@ def draw():
             50,
             MAX_SPEED,
         )
-    except (KeyError, TypeError, ValueError):
+    except KeyError:
+        return error("x and y must be numeric")
+    except (TypeError, ValueError):
         return error("x and y must be numeric")
 
     try:
@@ -149,7 +166,15 @@ def draw():
             current.move_xy_variable_speed(x, y, speed=speed)
     except Exception as exc:
         return error(str(exc), 500)
-    return jsonify({"ok": True, "x": x, "y": y, "pen": "down" if pen_down else "up"})
+    return jsonify(
+        {
+            "ok": True,
+            "x": x,
+            "y": y,
+            "paper_size": paper_size,
+            "pen": "down" if pen_down else "up",
+        }
+    )
 
 
 @app.post("/api/pen-up")
