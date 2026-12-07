@@ -6,5 +6,7 @@ Source code and relevant materials for algorithmic drawing workshop using plotte
 
 - PyPlot Control: a python app with a WebUI that converts an SVG into plottable GCODE instructions for the plotter. The SVG conversion uses vpype. See details in the readme file within the project folder
 
+- Assets: resources and optional content for the workshop
+
 ## Info
 For more details on the workshop, please visit the wiki section of this repository. All software here is highly experimental, use at your own risk. Feedbacks, pull requests welcome.
