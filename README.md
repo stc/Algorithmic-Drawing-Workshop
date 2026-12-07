@@ -4,11 +4,11 @@ Source code and relevant materials for algorithmic drawing workshop using plotte
 ![Workshop](assets/header.jpg)
 
 ## Folder Structure
-- Interactive-Control: a python app with a WebUI that lets control the plotter in realtime, by drawing in the plottable area with the mouse. See details in the readme file within the project folder
+- __Interactive-Control__: a python app with a WebUI that lets control the plotter in realtime, by drawing in the plottable area with the mouse. See details in the readme file within the project folder
 
-- PyPlot Control: a python app with a WebUI that converts an SVG into plottable GCODE instructions for the plotter. The SVG conversion uses vpype. See details in the readme file within the project folder
+- __PyPlot-Control__: a python app with a WebUI that converts an SVG into plottable GCODE instructions for the plotter. The SVG conversion uses vpype. See details in the readme file within the project folder
 
-- Assets: resources and optional content for the workshop
+- __assets__: resources and optional content for the workshop
 
 ## Info
 For more details on the workshop, please visit the wiki section of this repository. All software here is highly experimental, use at your own risk. Feedbacks, pull requests welcome.
