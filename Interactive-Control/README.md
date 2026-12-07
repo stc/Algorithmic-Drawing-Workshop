@@ -13,6 +13,8 @@ pip install -r requirements.txt
 python app.py
 ```
 
+Python 3.13 is the supported runtime.
+
 Open `http://<raspberry-pi-ip>:5002` from another device, or
 `http://127.0.0.1:5002` on the Pi itself. Set the serial device before
 connecting. Select either A0 (841 x 1189 mm) or A4 (210 x 297 mm) in the

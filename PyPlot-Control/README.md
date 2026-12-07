@@ -16,6 +16,10 @@ python -m pip install -r requirements.txt
 python app.py [port]
 ```
 
+Python 3.13 is the supported runtime. The requirements file contains only
+the packages used by this UI; vpype's runtime dependencies are installed
+automatically, while its optional viewer dependencies are not needed.
+
 The virtual environment supplies the `python` command after activation. If you
 do not use a virtual environment, run `python3 app.py [port]` instead.
 
