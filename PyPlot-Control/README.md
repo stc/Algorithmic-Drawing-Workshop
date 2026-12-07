@@ -32,6 +32,7 @@ the Raspberry Pi's LAN address from another device.
 - **SVG upload** — drag & drop or file picker; auto-converts units to mm for vpype
 - **Visual bed** — drag the uploaded SVG to position it on an A0-sized virtual bed; offset X/Y is sent to the plotter
 - **Start / Pause / Resume / Stop** — threaded plot execution with pause (pen up) and stop (emergency lift)
+- **Separate plot speeds** — configure pen-up and pen-down speeds in mm/min (50–8000)
 - **Pen controls** — pen up/down, configurable pen height (0–9)
 - **Manual move** — jog X/Y axes, home to (0,0)
 - **Status polling** — live connection, plotting, and pen state

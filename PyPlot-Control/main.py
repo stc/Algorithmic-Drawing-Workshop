@@ -72,6 +72,14 @@ class AutoPen():
                 if line.lower().startswith('error'):
                     print(f"G-code error: {line} ({command})")
                     break
+
+    def wait_until_idle(self, cancel_event: threading.Event = None) -> None:
+        """Wait for GRBL to finish queued motion using a planner barrier."""
+        # A status query can report Idle while the controller is still
+        # completing buffered motion on some plotter firmware. G4 P0 is
+        # queued after the preceding move and acknowledged only after that
+        # move has completed.
+        self.send_gcode("G4 P0", cancel_event=cancel_event)
     
     def close(self) -> None:
         self.ser.close()
@@ -130,8 +138,15 @@ class AutoPen():
         assert speed <= 8000
         self.send_gcode(f"F{speed}")
 
-    def move_xy_constant_speed(self,x:float,y:float) -> None:
-        self.send_gcode(f"G00 X{x} Y{y}")
+    def move_xy_constant_speed(self,x:float,y:float,speed:float=None) -> None:
+        # A feed rate is ignored by GRBL for G00 rapid moves. Use a linear
+        # move when a caller explicitly requests a controlled travel speed.
+        motion = "G01" if speed is not None else "G00"
+        command = f"{motion} X{x} Y{y}"
+        if speed is not None:
+            command += f" F{speed:g}"
+            self.current_speed = speed
+        self.send_gcode(command)
 
     def move_xy_variable_speed(self,x:float,y:float,speed:float=None,update_current_speed:bool=True) -> None:
         # Include a changed feed rate on the movement itself.  This avoids

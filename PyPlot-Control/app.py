@@ -4,6 +4,8 @@ import time
 import threading
 import shutil
 import uuid
+import re
+import math
 from flask import Flask, render_template, request, jsonify
 from serial.tools import list_ports
 from main import AutoPen, convert_svg_to_gcode_vpype, execute_raw_gcode_from_file
@@ -26,6 +28,13 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
 REMEMBER_PEN_HEIGHT = 9  # height to lower pen to when drawing
+DEFAULT_PEN_UP_SPEED = 2000.0
+DEFAULT_PEN_DOWN_SPEED = 1000.0
+MIN_SPEED = 50.0
+MAX_SPEED = 8000.0
+# Allow GRBL to keep its planner full while still giving pause/stop a bounded
+# synchronization point for long plots.
+MOTION_SYNC_INTERVAL = 512
 
 # ----------------------------------------------------------------
 #  helpers
@@ -43,8 +52,68 @@ def _set_pen(p):
         pen = p
 
 
-def _plot_worker(svg_path, offset_x, offset_y, gcode_profile):
-    global is_plotting, pen, plot_event, stop_event
+def _plot_is_active():
+    with plotting_lock:
+        return is_plotting or bool(plot_thread and plot_thread.is_alive())
+
+
+def _parse_speed(value, label, default):
+    if value is None or value == "":
+        value = default
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a number")
+    if not math.isfinite(speed) or not MIN_SPEED <= speed <= MAX_SPEED:
+        raise ValueError(f"{label} must be between {MIN_SPEED:g} and {MAX_SPEED:g}")
+    return speed
+
+
+def _set_command_speed(command, speed):
+    """Set or append an F word on a movement command."""
+    speed_text = f"F{speed:g}"
+    if re.search(r"\bF\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)", command, re.IGNORECASE):
+        return re.sub(
+            r"\bF\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)",
+            speed_text,
+            command,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+    return f"{command} {speed_text}"
+
+
+def _apply_plot_speeds(command, pen_up_speed, pen_down_speed):
+    """Apply separate feed rates to rapid and drawing XY moves."""
+    upper = command.upper()
+    if not re.search(r"\b[XY]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)", upper):
+        return command
+    if re.match(r"^G0(?:0)?\b", upper):
+        # GRBL ignores feed rates on G0/G00 rapid moves. Convert controlled
+        # pen-up travel to G01 so the configured speed is actually applied.
+        command = re.sub(r"^G0(?:0)?\b", "G01", command, count=1, flags=re.IGNORECASE)
+        return _set_command_speed(command, pen_up_speed)
+    if re.match(r"^G0?1\b", upper):
+        return _set_command_speed(command, pen_down_speed)
+    return command
+
+
+def _is_motion_command(command):
+    upper = command.upper()
+    return bool(
+        re.match(r"^G0(?:0)?\b", upper) or re.match(r"^G0?1\b", upper)
+    ) and bool(re.search(r"\b[XYZ]\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)", upper))
+
+
+def _plot_worker(
+    svg_path,
+    offset_x,
+    offset_y,
+    gcode_profile,
+    pen_up_speed=DEFAULT_PEN_UP_SPEED,
+    pen_down_speed=DEFAULT_PEN_DOWN_SPEED,
+):
+    global is_plotting, pen, plot_event, stop_event, plot_thread
 
     try:
         p = _get_pen()
@@ -59,14 +128,16 @@ def _plot_worker(svg_path, offset_x, offset_y, gcode_profile):
             for line in f:
                 cmd = line.strip().split(";")[0]
                 if cmd:
-                    commands.append(cmd)
+                    commands.append(_apply_plot_speeds(cmd, pen_up_speed, pen_down_speed))
 
         # Ensure pen is up before traveling to offset
         p.set_pen_height(0)
         # move to offset position first (pen up)
         if offset_x != 0 or offset_y != 0:
-            p.move_xy_constant_speed(offset_x, offset_y)
+            p.move_xy_constant_speed(offset_x, offset_y, speed=pen_up_speed)
+            p.wait_until_idle(cancel_event=stop_event)
 
+        motion_count = 0
         for cmd in commands:
             if stop_event.is_set():
                 break
@@ -81,6 +152,15 @@ def _plot_worker(svg_path, offset_x, offset_y, gcode_profile):
                 break
 
             p.send_gcode(cmd, cancel_event=stop_event)
+            if _is_motion_command(cmd):
+                motion_count += 1
+                if motion_count % MOTION_SYNC_INTERVAL == 0:
+                    p.wait_until_idle(cancel_event=stop_event)
+
+        # Keep the UI active until the controller has physically completed
+        # the final buffered moves, without serializing every segment.
+        if not stop_event.is_set():
+            p.wait_until_idle(cancel_event=stop_event)
 
     except Exception as e:
         print(f"Plot worker error: {e}", file=sys.stderr)
@@ -90,9 +170,12 @@ def _plot_worker(svg_path, offset_x, offset_y, gcode_profile):
             with p.state_lock:
                 p.is_paused = False
         with plotting_lock:
-            is_plotting = False
-        stop_event.clear()
-        plot_event.set()  # reset to "running" state
+            # An old worker must not clear the state of a newer plot.
+            if plot_thread is threading.current_thread():
+                is_plotting = False
+                plot_thread = None
+                stop_event.clear()
+                plot_event.set()  # reset to "running" state
 
 
 # ----------------------------------------------------------------
@@ -108,7 +191,7 @@ def index():
 def api_status():
     p = _get_pen()
     with plotting_lock:
-        plotting = is_plotting
+        plotting = is_plotting or bool(plot_thread and plot_thread.is_alive())
     
     pen_state = "—"
     if p is not None:
@@ -151,7 +234,14 @@ def api_connect():
 
     data = request.get_json(silent=True) or {}
     device = data.get("device")
-    speed = min(data.get("speed", 2500), 2500)
+    try:
+        speed = _parse_speed(
+            data.get("pen_up_speed", data.get("speed", DEFAULT_PEN_UP_SPEED)),
+            "Pen-up speed",
+            DEFAULT_PEN_UP_SPEED,
+        )
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
 
     try:
         p = AutoPen(device_location=device, default_speed=speed)
@@ -168,7 +258,7 @@ def api_disconnect():
     if p is None:
         return jsonify({"ok": False, "error": "Not connected"}), 400
 
-    if is_plotting:
+    if _plot_is_active():
         return jsonify({"ok": False, "error": "Stop plotting first"}), 400
 
     p.close()
@@ -227,9 +317,18 @@ def api_start():
         return jsonify({"ok": False, "error": "Invalid machine profile"}), 400
     if not svg_content:
         return jsonify({"ok": False, "error": "No SVG content"}), 400
+    try:
+        pen_up_speed = _parse_speed(
+            data.get("pen_up_speed"), "Pen-up speed", DEFAULT_PEN_UP_SPEED
+        )
+        pen_down_speed = _parse_speed(
+            data.get("pen_down_speed"), "Pen-down speed", DEFAULT_PEN_DOWN_SPEED
+        )
+    except ValueError as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
 
     with plotting_lock:
-        if is_plotting:
+        if is_plotting or bool(plot_thread and plot_thread.is_alive()):
             return jsonify({"ok": False, "error": "Already plotting"}), 400
         is_plotting = True
 
@@ -242,7 +341,14 @@ def api_start():
 
     plot_thread = threading.Thread(
         target=_plot_worker,
-        args=(svg_path, offset_x, offset_y, gcode_profile),
+        args=(
+            svg_path,
+            offset_x,
+            offset_y,
+            gcode_profile,
+            pen_up_speed,
+            pen_down_speed,
+        ),
         daemon=True,
     )
     plot_thread.start()
@@ -259,7 +365,7 @@ def api_stop():
         return jsonify({"ok": False, "error": "Not connected"}), 400
 
     with plotting_lock:
-        if not is_plotting:
+        if not (is_plotting or bool(plot_thread and plot_thread.is_alive())):
             return jsonify({"ok": True, "message": "Not plotting"})
 
     stop_event.set()
@@ -279,7 +385,7 @@ def api_pause():
         return jsonify({"ok": False, "error": "Not connected"}), 400
 
     with plotting_lock:
-        if not is_plotting:
+        if not (is_plotting or bool(plot_thread and plot_thread.is_alive())):
             return jsonify({"ok": False, "error": "Not plotting"}), 400
 
     if not plot_event.is_set():
@@ -300,7 +406,7 @@ def api_resume():
         return jsonify({"ok": False, "error": "Not connected"}), 400
 
     with plotting_lock:
-        if not is_plotting:
+        if not (is_plotting or bool(plot_thread and plot_thread.is_alive())):
             return jsonify({"ok": False, "error": "Not plotting"}), 400
 
     if plot_event.is_set():
@@ -361,7 +467,7 @@ def api_home():
         return jsonify({"ok": False, "error": "Not connected"}), 400
 
     with plotting_lock:
-        if is_plotting:
+        if is_plotting or bool(plot_thread and plot_thread.is_alive()):
             return jsonify({"ok": False, "error": "Stop plotting first"}), 400
 
     data = request.get_json(silent=True) or {}
@@ -372,9 +478,12 @@ def api_home():
         if profile == "bachin":
             p.home_hardware()
         elif profile == "idrawv2":
-            p.move_xy_constant_speed(0.0, 0.0)
+            # Use a controlled feed move instead of G00 so the command is
+            # honored consistently by GRBL-based iDraw controllers.
+            p.move_xy_constant_speed(0.0, 0.0, speed=DEFAULT_PEN_UP_SPEED)
         else:
             return jsonify({"ok": False, "error": "Invalid machine profile"}), 400
+        p.wait_until_idle()
         return jsonify({"ok": True, "pen": "up"})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500

@@ -267,6 +267,12 @@
         <button class="btn btn-sm btn-primary" id="resumeBtn" disabled>Resume</button>
         <button class="btn btn-sm btn-danger" id="stopBtn" disabled>Stop</button>
       </div>
+      <div style="margin-top:8px;display:grid;grid-template-columns:1fr 80px;gap:6px;align-items:center;">
+        <label for="penUpSpeed" style="font-size:12px;color:var(--text-dim);">Pen-up speed (mm/min)</label>
+        <input type="number" id="penUpSpeed" min="50" max="8000" step="50" value="2000" style="width:80px;padding:4px 6px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:12px;">
+        <label for="penDownSpeed" style="font-size:12px;color:var(--text-dim);">Pen-down speed (mm/min)</label>
+        <input type="number" id="penDownSpeed" min="50" max="8000" step="50" value="1000" style="width:80px;padding:4px 6px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:12px;">
+      </div>
     </div>
 
     <div class="card">
@@ -343,6 +349,8 @@ const paperSize      = $("paperSize");
 const machineProfile = $("machineProfile");
 const offsetX        = $("offsetX");
 const offsetY        = $("offsetY");
+const penUpSpeed     = $("penUpSpeed");
+const penDownSpeed   = $("penDownSpeed");
 const sConnection    = $("sConnection");
 const sPlotting      = $("sPlotting");
 const sPen           = $("sPen");
@@ -623,6 +631,9 @@ function updateUI() {
   penDownBtn.disabled     = !conn || plot;
   paperSize.disabled      = plot;
   machineProfile.disabled = plot;
+  penUpSpeed.disabled     = plot;
+  penDownSpeed.disabled   = plot;
+  $("homeBtn").disabled   = !conn || plot;
 }
 
 async function loadDevices() {
@@ -653,7 +664,10 @@ async function loadDevices() {
 // ============================================================
 connectBtn.addEventListener("click", async () => {
   const device = deviceSelect.value || null;
-  const res = await api("POST", "/api/connect", { device });
+  const res = await api("POST", "/api/connect", {
+    device,
+    pen_up_speed: Number(penUpSpeed.value),
+  });
   if (!res.ok) { alert("Connect failed: " + (res.error || "unknown")); }
   await pollStatus();
 });
@@ -674,11 +688,20 @@ ${svgScaleGroup.innerHTML}
 </svg>`;
   const ox = parseFloat(offsetX.value) || 0;
   const oy = parseFloat(offsetY.value) || 0;
+  const upSpeed = Number(penUpSpeed.value);
+  const downSpeed = Number(penDownSpeed.value);
+  if (!Number.isFinite(upSpeed) || upSpeed < 50 || upSpeed > 8000 ||
+      !Number.isFinite(downSpeed) || downSpeed < 50 || downSpeed > 8000) {
+    alert("Pen-up and pen-down speeds must be between 50 and 8000 mm/min");
+    return;
+  }
   const res = await api("POST", "/api/start", {
     svg: svgText,
     offset_x: ox,
     offset_y: oy,
     gcode_profile: machineProfile.value,
+    pen_up_speed: upSpeed,
+    pen_down_speed: downSpeed,
   });
   if (!res.ok) { alert("Start failed: " + (res.error || "unknown")); }
   await pollStatus();
