@@ -208,11 +208,6 @@
         <option value="A4">A4 (210 × 297 mm)</option>
         <option value="A5">A5 (148 × 210 mm)</option>
       </select>
-      <label for="machineProfile">Machine:</label>
-      <select id="machineProfile" class="select-input">
-        <option value="idrawv2">iDraw (origin bottom-left)</option>
-        <option value="bachin">Bachin Draw (origin top-left)</option>
-      </select>
       <label>Offset:</label>
       <div class="pos-inputs">
         <label>X</label><input type="number" id="offsetX" value="20" step="1">
@@ -309,6 +304,8 @@
       <h2>Status</h2>
       <div class="status-row"><span class="status-label">Connection</span><span class="status-value" id="sConnection">Disconnected</span></div>
       <div class="status-row"><span class="status-label">Plotting</span><span class="status-value" id="sPlotting">Idle</span></div>
+      <div class="status-row"><span class="status-label">Elapsed</span><span class="status-value" id="sElapsed">—</span></div>
+      <div class="status-row"><span class="status-label">Remaining</span><span class="status-value" id="sRemaining">—</span></div>
       <div class="status-row"><span class="status-label">Pen</span><span class="status-value" id="sPen">—</span></div>
       <div class="status-row"><span class="status-label">File</span><span class="status-value" id="sFile">—</span></div>
     </div>
@@ -325,6 +322,8 @@ const state = {
   plotting: false,
   paused: false,
   pendingStatus: null,
+  elapsedSeconds: null,
+  remainingSeconds: null,
 };
 
 const $ = id => document.getElementById(id);
@@ -346,13 +345,14 @@ const setPenHeightBtn = $("setPenHeightBtn");
 const svgUpload      = $("svgUpload");
 const resetViewBtn   = $("resetViewBtn");
 const paperSize      = $("paperSize");
-const machineProfile = $("machineProfile");
 const offsetX        = $("offsetX");
 const offsetY        = $("offsetY");
 const penUpSpeed     = $("penUpSpeed");
 const penDownSpeed   = $("penDownSpeed");
 const sConnection    = $("sConnection");
 const sPlotting      = $("sPlotting");
+const sElapsed       = $("sElapsed");
+const sRemaining     = $("sRemaining");
 const sPen           = $("sPen");
 const sFile          = $("sFile");
 const moveX          = $("moveX");
@@ -402,6 +402,16 @@ function parseSvgDims(svgEl) {
   const h = parseFloat(svgEl.getAttribute("height"));
   if (w && h) return { w, h, viewBox: `0 0 ${w} ${h}` };
   return null;
+}
+
+function formatDuration(seconds) {
+  if (seconds == null || !Number.isFinite(seconds)) return "—";
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = String(total % 60).padStart(2, "0");
+  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  return `${minutes}:${secs}`;
 }
 
 // ensure SVG width/height have mm units for vpype
@@ -594,6 +604,8 @@ async function pollStatus() {
     state.connected = data.connected;
     state.plotting  = data.plotting;
     state.paused    = data.paused;
+    state.elapsedSeconds = data.elapsed_seconds;
+    state.remainingSeconds = data.remaining_seconds;
     updateUI();
     if (data.pen) {
       sPen.textContent = data.pen;
@@ -603,6 +615,8 @@ async function pollStatus() {
     state.connected = false;
     state.plotting  = false;
     state.paused    = false;
+    state.elapsedSeconds = null;
+    state.remainingSeconds = null;
     updateUI();
   }
 }
@@ -617,6 +631,8 @@ function updateUI() {
   statusText.textContent = conn ? (plot ? (pause ? "Paused" : "Plotting") : "Connected") : "Disconnected";
   sConnection.textContent = conn ? "Connected" : "Disconnected";
   sPlotting.textContent = plot ? (pause ? "Paused" : "Active") : "Idle";
+  sElapsed.textContent = formatDuration(state.elapsedSeconds);
+  sRemaining.textContent = plot && state.remainingSeconds == null ? "Calculating…" : formatDuration(state.remainingSeconds);
 
   // buttons
   connectBtn.disabled     = conn;
@@ -630,7 +646,6 @@ function updateUI() {
   penUpBtn.disabled       = !conn || plot;
   penDownBtn.disabled     = !conn || plot;
   paperSize.disabled      = plot;
-  machineProfile.disabled = plot;
   penUpSpeed.disabled     = plot;
   penDownSpeed.disabled   = plot;
   $("homeBtn").disabled   = !conn || plot;
@@ -699,7 +714,6 @@ ${svgScaleGroup.innerHTML}
     svg: svgText,
     offset_x: ox,
     offset_y: oy,
-    gcode_profile: machineProfile.value,
     pen_up_speed: upSpeed,
     pen_down_speed: downSpeed,
   });
@@ -764,7 +778,7 @@ $("moveMinusY").addEventListener("click", () => doMove( 0, -1));
 
 $("homeBtn").addEventListener("click", async () => {
   if (!state.connected) { alert("Not connected"); return; }
-  const res = await api("POST", "/api/home", { gcode_profile: machineProfile.value });
+  const res = await api("POST", "/api/home");
   if (!res.ok) { alert("Home failed: " + (res.error || "unknown")); }
 });
 

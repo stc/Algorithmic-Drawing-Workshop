@@ -1,6 +1,6 @@
 # PyPlot-Control — Web UI for iDraw Pen Plotter
 
-A Flask-based web interface to control an iDraw H A0 or Bachin Draw pen plotter. Provides SVG upload, visual positioning on a virtual A-series bed, and full plot control (start/pause/resume/stop) with pen up/down and manual jogging. Select the machine profile before plotting so the coordinate origin is correct: iDraw uses a bottom-left origin, while Bachin Draw uses a top-left origin.
+A Flask-based web interface to control an iDraw H A0 pen plotter. Provides SVG upload, visual positioning on a virtual A-series bed, and full plot control (start/pause/resume/stop) with pen up/down and manual jogging.
 
 ## How it works
 
@@ -32,6 +32,7 @@ the Raspberry Pi's LAN address from another device.
 - **SVG upload** — drag & drop or file picker; auto-converts units to mm for vpype
 - **Visual bed** — drag the uploaded SVG to position it on an A0-sized virtual bed; offset X/Y is sent to the plotter
 - **Start / Pause / Resume / Stop** — threaded plot execution with pause (pen up) and stop (emergency lift)
+- **Plot timing** — estimated elapsed and remaining time based on converted SVG movement distances and feed rates
 - **Separate plot speeds** — configure pen-up and pen-down speeds in mm/min (50–18000); defaults are 18000 pen-up and 6000 pen-down
 - **Pen controls** — pen up/down, configurable pen height (0–9)
 - **Manual move** — jog X/Y axes, home to (0,0)

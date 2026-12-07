@@ -20,6 +20,12 @@ plot_event = threading.Event()       # set = running, cleared = paused
 stop_event = threading.Event()       # set = stop requested
 is_plotting = False
 plotting_lock = threading.Lock()
+plot_started_at = None
+plot_total_seconds = None
+plot_elapsed_seconds = 0.0
+plot_remaining_seconds = None
+plot_paused_at = None
+plot_paused_seconds = 0.0
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
@@ -55,6 +61,86 @@ def _set_pen(p):
 def _plot_is_active():
     with plotting_lock:
         return is_plotting or bool(plot_thread and plot_thread.is_alive())
+
+
+def _estimate_plot_seconds(commands, offset_x, offset_y, pen_up_speed, pen_down_speed):
+    """Estimate movement time from the converted, speed-annotated G-code."""
+    current_x = float(offset_x)
+    current_y = float(offset_y)
+    current_z = 0.0
+    feed = pen_up_speed
+    absolute = True
+    seconds = math.hypot(current_x, current_y) / max(pen_up_speed, MIN_SPEED) * 60
+
+    number_pattern = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)"
+    for command in commands:
+        upper = command.upper()
+        if re.search(r"\bG90\b", upper):
+            absolute = True
+        elif re.search(r"\bG91\b", upper):
+            absolute = False
+
+        feed_match = re.search(rf"\bF\s*({number_pattern})", upper)
+        if feed_match:
+            feed = max(float(feed_match.group(1)), MIN_SPEED)
+
+        if re.search(r"\bG92\b", upper):
+            for axis, current in (("X", current_x), ("Y", current_y), ("Z", current_z)):
+                match = re.search(rf"\b{axis}\s*({number_pattern})", upper)
+                if match:
+                    if axis == "X":
+                        current_x = float(match.group(1))
+                    elif axis == "Y":
+                        current_y = float(match.group(1))
+                    else:
+                        current_z = float(match.group(1))
+            continue
+
+        if not re.match(r"^G0(?:0)?\b|^G0?1\b", upper):
+            continue
+
+        targets = {}
+        for axis in ("X", "Y", "Z"):
+            match = re.search(rf"\b{axis}\s*({number_pattern})", upper)
+            if match:
+                targets[axis] = float(match.group(1))
+
+        if not targets:
+            continue
+
+        target_x = targets.get("X", 0.0 if not absolute else current_x)
+        target_y = targets.get("Y", 0.0 if not absolute else current_y)
+        target_z = targets.get("Z", 0.0 if not absolute else current_z)
+        if not absolute:
+            target_x += current_x
+            target_y += current_y
+            target_z += current_z
+
+        distance = math.sqrt(
+            (target_x - current_x) ** 2
+            + (target_y - current_y) ** 2
+            + (target_z - current_z) ** 2
+        )
+        seconds += distance / max(feed, MIN_SPEED) * 60
+        current_x, current_y, current_z = target_x, target_y, target_z
+
+    # Account for the final planner barrier and small serial/controller gaps.
+    return max(seconds * 1.05, 0.0)
+
+
+def _plot_timing():
+    now = time.monotonic()
+    with plotting_lock:
+        if plot_started_at is None:
+            return plot_elapsed_seconds, plot_remaining_seconds
+        paused_seconds = plot_paused_seconds
+        if plot_paused_at is not None:
+            paused_seconds += now - plot_paused_at
+        elapsed = max(0.0, now - plot_started_at - paused_seconds)
+        remaining = None
+        if plot_total_seconds is not None:
+            remaining = max(0.0, plot_total_seconds - elapsed)
+        return elapsed, remaining
 
 
 def _parse_speed(value, label, default):
@@ -112,11 +198,12 @@ def _plot_worker(
     svg_path,
     offset_x,
     offset_y,
-    gcode_profile,
     pen_up_speed=DEFAULT_PEN_UP_SPEED,
     pen_down_speed=DEFAULT_PEN_DOWN_SPEED,
 ):
     global is_plotting, pen, plot_event, stop_event, plot_thread
+    global plot_started_at, plot_total_seconds, plot_elapsed_seconds
+    global plot_remaining_seconds, plot_paused_at, plot_paused_seconds
 
     try:
         p = _get_pen()
@@ -124,7 +211,7 @@ def _plot_worker(
             return
 
         gcode_path = os.path.join(TEMP_DIR, f"{uuid.uuid4().hex}.gcode")
-        convert_svg_to_gcode_vpype(svg_path, gcode_path, profile=gcode_profile)
+        convert_svg_to_gcode_vpype(svg_path, gcode_path, profile="idrawv2")
 
         commands = []
         with open(gcode_path, 'r') as f:
@@ -132,6 +219,16 @@ def _plot_worker(
                 cmd = line.strip().split(";")[0]
                 if cmd:
                     commands.append(_apply_plot_speeds(cmd, pen_up_speed, pen_down_speed))
+
+        with plotting_lock:
+            plot_started_at = time.monotonic()
+            plot_total_seconds = _estimate_plot_seconds(
+                commands, offset_x, offset_y, pen_up_speed, pen_down_speed
+            )
+            plot_elapsed_seconds = 0.0
+            plot_remaining_seconds = plot_total_seconds
+            plot_paused_at = None
+            plot_paused_seconds = 0.0
 
         # Ensure pen is up before traveling to offset
         p.set_pen_height(0)
@@ -168,6 +265,7 @@ def _plot_worker(
     except Exception as e:
         print(f"Plot worker error: {e}", file=sys.stderr)
     finally:
+        final_elapsed, final_remaining = _plot_timing()
         p = _get_pen()
         if p is not None:
             with p.state_lock:
@@ -175,6 +273,12 @@ def _plot_worker(
         with plotting_lock:
             # An old worker must not clear the state of a newer plot.
             if plot_thread is threading.current_thread():
+                plot_elapsed_seconds = final_elapsed
+                plot_remaining_seconds = final_remaining
+                if plot_total_seconds is not None:
+                    plot_remaining_seconds = 0.0
+                plot_started_at = None
+                plot_paused_at = None
                 is_plotting = False
                 plot_thread = None
                 stop_event.clear()
@@ -193,6 +297,7 @@ def index():
 @app.route("/api/status")
 def api_status():
     p = _get_pen()
+    elapsed, remaining = _plot_timing()
     with plotting_lock:
         plotting = is_plotting or bool(plot_thread and plot_thread.is_alive())
     
@@ -207,6 +312,8 @@ def api_status():
         "paused": plotting and not plot_event.is_set(),
         "stop_requested": stop_event.is_set(),
         "pen": pen_state,
+        "elapsed_seconds": elapsed,
+        "remaining_seconds": remaining,
     })
 
 
@@ -306,6 +413,8 @@ def api_pen_down():
 @app.route("/api/start", methods=["POST"])
 def api_start():
     global is_plotting, plot_thread, plot_event, stop_event
+    global plot_started_at, plot_total_seconds, plot_elapsed_seconds
+    global plot_remaining_seconds, plot_paused_at, plot_paused_seconds
 
     p = _get_pen()
     if p is None:
@@ -315,9 +424,6 @@ def api_start():
     svg_content = data.get("svg")
     offset_x = data.get("offset_x", 0)
     offset_y = data.get("offset_y", 0)
-    gcode_profile = data.get("gcode_profile", "idrawv2")
-    if gcode_profile not in {"idrawv2", "bachin"}:
-        return jsonify({"ok": False, "error": "Invalid machine profile"}), 400
     if not svg_content:
         return jsonify({"ok": False, "error": "No SVG content"}), 400
     try:
@@ -334,6 +440,12 @@ def api_start():
         if is_plotting or bool(plot_thread and plot_thread.is_alive()):
             return jsonify({"ok": False, "error": "Already plotting"}), 400
         is_plotting = True
+        plot_started_at = None
+        plot_total_seconds = None
+        plot_elapsed_seconds = 0.0
+        plot_remaining_seconds = None
+        plot_paused_at = None
+        plot_paused_seconds = 0.0
 
     svg_path = os.path.join(UPLOAD_DIR, f"{uuid.uuid4().hex}.svg")
     with open(svg_path, 'w') as f:
@@ -348,7 +460,6 @@ def api_start():
             svg_path,
             offset_x,
             offset_y,
-            gcode_profile,
             pen_up_speed,
             pen_down_speed,
         ),
@@ -383,6 +494,7 @@ def api_stop():
 
 @app.route("/api/pause", methods=["POST"])
 def api_pause():
+    global plot_paused_at
     p = _get_pen()
     if p is None:
         return jsonify({"ok": False, "error": "Not connected"}), 400
@@ -395,6 +507,9 @@ def api_pause():
         return jsonify({"ok": True, "message": "Already paused"})
 
     plot_event.clear()
+    with plotting_lock:
+        if plot_started_at is not None and plot_paused_at is None:
+            plot_paused_at = time.monotonic()
     try:
         p.pause()
     except Exception as e:
@@ -404,6 +519,7 @@ def api_pause():
 
 @app.route("/api/resume", methods=["POST"])
 def api_resume():
+    global plot_paused_at, plot_paused_seconds
     p = _get_pen()
     if p is None:
         return jsonify({"ok": False, "error": "Not connected"}), 400
@@ -419,6 +535,10 @@ def api_resume():
         p.resume()
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
+    with plotting_lock:
+        if plot_paused_at is not None:
+            plot_paused_seconds += time.monotonic() - plot_paused_at
+            plot_paused_at = None
     plot_event.set()
     return jsonify({"ok": True, "pen": "down"})
 
@@ -473,19 +593,12 @@ def api_home():
         if is_plotting or bool(plot_thread and plot_thread.is_alive()):
             return jsonify({"ok": False, "error": "Stop plotting first"}), 400
 
-    data = request.get_json(silent=True) or {}
-    profile = data.get("gcode_profile", "idrawv2")
     try:
         p.set_pen_height(0)
         p.set_absolute_coordinate_mode()
-        if profile == "bachin":
-            p.home_hardware()
-        elif profile == "idrawv2":
-            # Use a controlled feed move instead of G00 so the command is
-            # honored consistently by GRBL-based iDraw controllers.
-            p.move_xy_constant_speed(0.0, 0.0, speed=DEFAULT_PEN_UP_SPEED)
-        else:
-            return jsonify({"ok": False, "error": "Invalid machine profile"}), 400
+        # Use a controlled feed move instead of G00 so the command is
+        # honored consistently by GRBL-based iDraw controllers.
+        p.move_xy_constant_speed(0.0, 0.0, speed=DEFAULT_PEN_UP_SPEED)
         p.wait_until_idle()
         return jsonify({"ok": True, "pen": "up"})
     except Exception as e:
