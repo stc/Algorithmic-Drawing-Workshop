@@ -28,13 +28,13 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 os.makedirs(TEMP_DIR, exist_ok=True)
 
 REMEMBER_PEN_HEIGHT = 9  # height to lower pen to when drawing
-DEFAULT_PEN_UP_SPEED = 2000.0
-DEFAULT_PEN_DOWN_SPEED = 1000.0
+DEFAULT_PEN_UP_SPEED = 18000.0
+DEFAULT_PEN_DOWN_SPEED = 6000.0
 MIN_SPEED = 50.0
-MAX_SPEED = 8000.0
+MAX_SPEED = 18000.0
 # Allow GRBL to keep its planner full while still giving pause/stop a bounded
 # synchronization point for long plots.
-MOTION_SYNC_INTERVAL = 512
+MOTION_SYNC_INTERVAL = 2048
 
 # ----------------------------------------------------------------
 #  helpers
@@ -80,6 +80,9 @@ def _set_command_speed(command, speed):
             count=1,
             flags=re.IGNORECASE,
         )
+    motion_match = re.match(r"^\s*(G0?1\b)", command, re.IGNORECASE)
+    if motion_match:
+        return f"{motion_match.group(1)} {speed_text}{command[motion_match.end():]}"
     return f"{command} {speed_text}"
 
 

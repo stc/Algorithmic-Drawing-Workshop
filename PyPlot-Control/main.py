@@ -135,7 +135,7 @@ class AutoPen():
 
     def set_speed(self,speed:float) -> None:
         assert speed >= 50 
-        assert speed <= 8000
+        assert speed <= 18000
         self.send_gcode(f"F{speed}")
 
     def move_xy_constant_speed(self,x:float,y:float,speed:float=None) -> None:
@@ -144,7 +144,7 @@ class AutoPen():
         motion = "G01" if speed is not None else "G00"
         command = f"{motion} X{x} Y{y}"
         if speed is not None:
-            command += f" F{speed:g}"
+            command = f"{motion} F{speed:g} X{x} Y{y}"
             self.current_speed = speed
         self.send_gcode(command)
 
