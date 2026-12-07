@@ -1,5 +1,5 @@
 # Algorithmic-Drawing-Workshop
-Source code and relevant materials for algorithmic drawing workshop using plotters and other drawing machines. Has been mainly tested with an UUNATEK iDraw A0 machine. 
+Source code and relevant materials for my algorithmic drawing workshop series, using plotters and other drawing machines. Has been mainly tested with an UUNATEK iDraw A0 machine. 
 
 ![Workshop](assets/header.jpg)
 
