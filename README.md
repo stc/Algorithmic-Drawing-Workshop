@@ -1,6 +1,8 @@
 # Algorithmic-Drawing-Workshop
 Source code and relevant materials for algorithmic drawing workshop using plotters and other drawing machines. Has been mainly tested with an UUNATEK iDraw A0 machine. 
 
+![Workshop](assets/header.jpg)
+
 ## Folder Structure
 - Interactive-Control: a python app with a WebUI that lets control the plotter in realtime, by drawing in the plottable area with the mouse. See details in the readme file within the project folder
 
